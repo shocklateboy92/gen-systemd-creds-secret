@@ -1,0 +1,62 @@
+# Build and push gen-systemd-creds-secret to ghcr.io on every push to
+# main, and on pull requests (build only, no push).
+#
+# Image: ghcr.io/<owner>/<repo>:<tag>
+#        e.g. ghcr.io/shocklateboy92/gen-systemd-creds-secret:sha-abc1234
+#
+# Tags:
+#   sha-<short-sha>      every successful build of main
+#   latest               convenience pointer to newest main build
+#
+# The homelab repo's Quadlet unit pins by sha tag only — `latest` is
+# for ad-hoc pulls, never for declarative deployments.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # required to push to ghcr.io
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute tags
+        id: tags
+        run: |
+          repo_lower=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          short=$(git rev-parse --short HEAD)
+          {
+            echo "tags=ghcr.io/${repo_lower}:sha-${short},ghcr.io/${repo_lower}:latest"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          # Multi-arch is overkill for one consumer (an x86_64 Incus
+          # container). Re-enable platforms: linux/amd64,linux/arm64
+          # if anything else ever pulls this.
+          platforms: linux/amd64
+          # Reuse layer cache across PR builds and main pushes.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
